@@ -1,0 +1,115 @@
+
+name: Build universal macOS app
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          brew update
+          brew install cmake openssl@3
+          python3 -m pip install --user aqtinstall
+
+      - name: Install Qt
+        env:
+          QT_ROOT: ${{ runner.temp }}/Qt
+        run: |
+          mkdir -p "$QT_ROOT"
+          aqt install-qt mac desktop 6.5.3 clang_64 -O "$QT_ROOT"
+          echo "QT_ROOT=$QT_ROOT" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$QT_ROOT/6.5.3/macos" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }}
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
+          -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 3
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Bundle Qt dependencies
+        run: |
+          APP="$(find build -maxdepth 4 -name 'BlueRayCopier.app' -type d -print -quit)"
+          if [ -z "$APP" ]; then
+            echo "BlueRayCopier.app was not produced by CMake."
+            exit 1
+          fi
+          macdeployqt "$APP"
+          mkdir -p packaged
+          cp -R "$APP" packaged/BlueRayCopier.app
+
+      - name: Upload architecture build
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlueRayCopier-${{ matrix.arch }}
+          path: packaged/BlueRayCopier.app
+          if-no-files-found: error
+          retention-days: 7
+
+  universal:
+    name: Assemble universal app
+    needs: build
+    runs-on: macos-15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download Intel build
+        uses: actions/download-artifact@v4
+        with:
+          name: BlueRayCopier-x86_64
+          path: intel
+
+      - name: Download Apple Silicon build
+        uses: actions/download-artifact@v4
+        with:
+          name: BlueRayCopier-arm64
+          path: arm
+
+      - name: Merge app binaries
+        run: |
+          chmod +x scripts/merge-universal-macos.sh
+          scripts/merge-universal-macos.sh \
+            "$GITHUB_WORKSPACE/intel/BlueRayCopier.app" \
+            "$GITHUB_WORKSPACE/arm/BlueRayCopier.app" \
+            "$GITHUB_WORKSPACE/BlueRayCopier.app"
+
+      - name: Create distributable ZIP
+        run: ditto -c -k --sequesterRsrc --keepParent BlueRayCopier.app BlueRayCopier-macOS-Universal.zip
+
+      - name: Upload universal app
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlueRayCopier-macOS-Universal
+          path: BlueRayCopier-macOS-Universal.zip
+          if-no-files-found: error
+          retention-days: 30
