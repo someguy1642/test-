@@ -60,12 +60,20 @@ jobs:
 
       - name: Bundle Qt dependencies
         run: |
-          APP="$(find build -maxdepth 4 -name 'BlueRayCopier.app' -type d -print -quit)"
+          APP="$(find build -maxdepth 5 -name 'BlueRayCopier.app' -type d -print -quit)"
           if [ -z "$APP" ]; then
             echo "BlueRayCopier.app was not produced by CMake."
             exit 1
           fi
-          macdeployqt "$APP"
+
+          MACDEPLOYQT="$(find "$QT_ROOT" -type f -name macdeployqt -perm -111 -print -quit)"
+          if [ -z "$MACDEPLOYQT" ]; then
+            echo "Could not find macdeployqt in $QT_ROOT"
+            find "$QT_ROOT" -name macdeployqt -print
+            exit 1
+          fi
+
+          "$MACDEPLOYQT" "$APP"
           mkdir -p packaged
           cp -R "$APP" packaged/BlueRayCopier.app
 
