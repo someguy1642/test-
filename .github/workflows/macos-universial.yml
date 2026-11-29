@@ -1,125 +1,93 @@
-
-name: Build universal macOS app
+name: Build Intel macOS app
 
 on:
   workflow_dispatch:
   push:
     tags:
-      - 'v*'
+      - "v*"
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build ${{ matrix.arch }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: macos-15-intel
-          - arch: arm64
-            runner: macos-15
-    runs-on: ${{ matrix.runner }}
+  build-intel:
+    name: Build macOS Intel (x86_64)
+    runs-on: macos-15-intel
+
     steps:
-      - name: Check out source
+      - name: Check out source code
         uses: actions/checkout@v4
 
       - name: Install build dependencies
         run: |
+          brew update
           brew install cmake openssl@3
+
           python3 -m venv "$RUNNER_TEMP/aqt-venv"
           "$RUNNER_TEMP/aqt-venv/bin/python" -m pip install --upgrade pip
           "$RUNNER_TEMP/aqt-venv/bin/python" -m pip install aqtinstall
+
           echo "$RUNNER_TEMP/aqt-venv/bin" >> "$GITHUB_PATH"
 
       - name: Install Qt
-        env:
-          QT_ROOT: ${{ runner.temp }}/Qt
         run: |
-          mkdir -p "$QT_ROOT"
-          aqt install-qt mac desktop 6.5.3 clang_64 -O "$QT_ROOT"
-          echo "QT_ROOT=$QT_ROOT" >> "$GITHUB_ENV"
-          echo "CMAKE_PREFIX_PATH=$QT_ROOT/6.5.3/macos" >> "$GITHUB_ENV"
+          aqt install-qt mac desktop 6.5.3 clang_64 -O "$RUNNER_TEMP/Qt"
 
-      - name: Configure
-        run: >-
-          cmake -S . -B build
-          -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }}
-          -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0
-          -DCMAKE_PREFIX_PATH="$CMAKE_PREFIX_PATH"
-          -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+          echo "QT_ROOT=$RUNNER_TEMP/Qt" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/Qt/6.5.3/macos/bin" >> "$GITHUB_PATH"
 
-      - name: Build
-        run: cmake --build build --config Release --parallel 3
+      - name: Configure Intel build
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/Qt/6.5.3/macos" \
+            -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
+            -DOPENSSL_USE_STATIC_LIBS=TRUE
 
-      - name: Test
-        run: ctest --test-dir build --output-on-failure
+      - name: Build application
+        run: |
+          cmake --build build --config Release --parallel
+
+      - name: Run tests
+        run: |
+          ctest --test-dir build --output-on-failure
 
       - name: Bundle Qt dependencies
         run: |
-          APP="$(find build -maxdepth 5 -name 'BlueRayCopier.app' -type d -print -quit)"
-          if [ -z "$APP" ]; then
-            echo "BlueRayCopier.app was not produced by CMake."
+          APP_PATH="$(find build -maxdepth 6 -type d -name '*.app' -print -quit)"
+
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: No macOS .app bundle was created."
             exit 1
           fi
 
-          MACDEPLOYQT="$(find "$QT_ROOT" -type f -name macdeployqt -perm -111 -print -quit)"
+          echo "Found application: $APP_PATH"
+
+          MACDEPLOYQT="$(find "$QT_ROOT" -type f -name macdeployqt -print -quit)"
+
           if [ -z "$MACDEPLOYQT" ]; then
-            echo "Could not find macdeployqt in $QT_ROOT"
-            find "$QT_ROOT" -name macdeployqt -print
+            echo "ERROR: macdeployqt was not found."
             exit 1
           fi
 
-          "$MACDEPLOYQT" "$APP"
-          mkdir -p packaged
-          cp -R "$APP" packaged/BlueRayCopier.app
+          "$MACDEPLOYQT" "$APP_PATH" -always-overwrite
 
-      - name: Upload architecture build
-        uses: actions/upload-artifact@v4
-        with:
-          name: BlueRayCopier-${{ matrix.arch }}
-          path: packaged/BlueRayCopier.app
-          if-no-files-found: error
-          retention-days: 7
+          codesign --force --deep --sign - "$APP_PATH"
 
-  universal:
-    name: Assemble universal app
-    needs: build
-    runs-on: macos-15
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
+          echo "APP_PATH=$APP_PATH" >> "$GITHUB_ENV"
 
-      - name: Download Intel build
-        uses: actions/download-artifact@v4
-        with:
-          name: BlueRayCopier-x86_64
-          path: intel
-
-      - name: Download Apple Silicon build
-        uses: actions/download-artifact@v4
-        with:
-          name: BlueRayCopier-arm64
-          path: arm
-
-      - name: Merge app binaries
+      - name: Package Intel app
         run: |
-          chmod +x scripts/merge-universal-macos.sh
-          scripts/merge-universal-macos.sh \
-            "$GITHUB_WORKSPACE/intel/BlueRayCopier.app" \
-            "$GITHUB_WORKSPACE/arm/BlueRayCopier.app" \
-            "$GITHUB_WORKSPACE/BlueRayCopier.app"
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$APP_PATH" \
+            BlueRayCopier-macOS-Intel.zip
 
-      - name: Create distributable ZIP
-        run: ditto -c -k --sequesterRsrc --keepParent BlueRayCopier.app BlueRayCopier-macOS-Universal.zip
-
-      - name: Upload universal app
+      - name: Upload Intel app
         uses: actions/upload-artifact@v4
         with:
-          name: BlueRayCopier-macOS-Universal
-          path: BlueRayCopier-macOS-Universal.zip
+          name: BlueRayCopier-macOS-Intel
+          path: BlueRayCopier-macOS-Intel.zip
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
